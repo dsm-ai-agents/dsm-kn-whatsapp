@@ -6,12 +6,15 @@ Handles user registration, login, and tenant management.
 
 import logging
 import hashlib
+import hmac
 import secrets
+import bcrypt
 import jwt
 from datetime import datetime, timedelta
 from flask import Blueprint, request, jsonify, current_app
 from src.core.supabase_client import get_supabase_manager
 from src.utils.error_handling import handle_api_error
+from src.utils.auth import JWT_SECRET, JWT_ALGORITHM, JWT_EXPIRATION_HOURS
 import re
 
 logger = logging.getLogger(__name__)
@@ -19,24 +22,33 @@ logger = logging.getLogger(__name__)
 # Create authentication blueprint
 auth_bp = Blueprint('auth', __name__)
 
-# JWT Configuration
-JWT_SECRET = 'your-jwt-secret-key-change-in-production'  # TODO: Move to environment variable
-JWT_ALGORITHM = 'HS256'
-JWT_EXPIRATION_HOURS = 24
-
 def hash_password(password: str) -> str:
-    """Hash password using SHA-256 with salt."""
-    salt = secrets.token_hex(16)
-    password_hash = hashlib.sha256((password + salt).encode()).hexdigest()
-    return f"{salt}:{password_hash}"
+    """Hash password using bcrypt."""
+    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
 
-def verify_password(password: str, hashed: str) -> bool:
-    """Verify password against hash."""
+def _verify_legacy_password(password: str, hashed: str) -> bool:
+    """Verify a password against the legacy salted SHA-256 format 'salt:hash'."""
     try:
         salt, password_hash = hashed.split(':')
-        return hashlib.sha256((password + salt).encode()).hexdigest() == password_hash
     except ValueError:
         return False
+    candidate = hashlib.sha256((password + salt).encode()).hexdigest()
+    return hmac.compare_digest(candidate, password_hash)
+
+def verify_password(password: str, hashed: str) -> bool:
+    """Verify password against a bcrypt hash, falling back to the legacy format."""
+    if not hashed:
+        return False
+    if hashed.startswith('$2'):
+        try:
+            return bcrypt.checkpw(password.encode(), hashed.encode())
+        except ValueError:
+            return False
+    return _verify_legacy_password(password, hashed)
+
+def is_legacy_hash(hashed: str) -> bool:
+    """Whether the stored hash uses the legacy salted SHA-256 format."""
+    return bool(hashed) and not hashed.startswith('$2')
 
 def generate_jwt_token(user_id: str, tenant_id: str) -> str:
     """Generate JWT token for user."""
@@ -258,10 +270,11 @@ def login():
         if not verify_password(password, user['password_hash']):
             return jsonify({'status': 'error', 'message': 'Invalid credentials'}), 401
         
-        # Update last login
-        supabase.supabase.table('users').update({
-            'last_login_at': datetime.utcnow().isoformat()
-        }).eq('id', user['user_id']).execute()
+        # Update last login, upgrading legacy password hashes on the way
+        user_updates = {'last_login_at': datetime.utcnow().isoformat()}
+        if is_legacy_hash(user['password_hash']):
+            user_updates['password_hash'] = hash_password(password)
+        supabase.supabase.table('users').update(user_updates).eq('id', user['user_id']).execute()
         
         # Generate JWT token
         token = generate_jwt_token(user['user_id'], user['tenant_id'])

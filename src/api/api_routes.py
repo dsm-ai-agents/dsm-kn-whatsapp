@@ -9,7 +9,8 @@ Version: 2.2 (Structured)
 """
 
 import logging
-from flask import Blueprint, request, jsonify
+import os
+from flask import Blueprint, abort, request, jsonify
 
 # Import core functionality
 from src.core.supabase_client import get_supabase_manager
@@ -1880,7 +1881,10 @@ def get_sync_status():
 
 @api_bp.route('/debug-lead/<phone_number>', methods=['GET'])
 def debug_lead_analysis(phone_number):
-    """Debug lead analysis for a phone number."""
+    """Debug lead analysis for a phone number. Disabled unless ENABLE_DEBUG_ENDPOINTS=true."""
+    if os.environ.get('ENABLE_DEBUG_ENDPOINTS', 'false').lower() != 'true':
+        abort(404)
+
     try:
         supabase = get_supabase_manager()
         
@@ -1908,9 +1912,10 @@ def debug_lead_analysis(phone_number):
         }), 200
         
     except Exception as e:
+        logger.error(f"Debug lead analysis failed: {e}", exc_info=True)
         return jsonify({
             'status': 'error',
-            'message': str(e),
+            'message': 'Debug lead analysis failed',
             'phone_searched': phone_number
         }), 500
 

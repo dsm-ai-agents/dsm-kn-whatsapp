@@ -5,6 +5,8 @@ JWT token validation and authentication middleware.
 """
 
 import logging
+import os
+import secrets
 import jwt
 from functools import wraps
 from flask import request, jsonify
@@ -15,9 +17,19 @@ from src.core.supabase_client import get_supabase_manager
 # Configure logging
 logger = logging.getLogger(__name__)
 
-# JWT Configuration (should match auth_routes.py)
-JWT_SECRET = 'your-jwt-secret-key-change-in-production'  # TODO: Use environment variable
+# JWT Configuration - single source of truth for the whole application
 JWT_ALGORITHM = 'HS256'
+JWT_EXPIRATION_HOURS = int(os.getenv('JWT_EXPIRATION_HOURS', '24'))
+
+JWT_SECRET = os.getenv('JWT_SECRET')
+if not JWT_SECRET:
+    # Without a stable secret, tokens cannot be forged but they also do not
+    # survive a restart. Set JWT_SECRET in the environment for real deployments.
+    JWT_SECRET = secrets.token_urlsafe(64)
+    logger.error(
+        "JWT_SECRET is not set. Using an ephemeral secret: all existing sessions "
+        "are invalid and users will be logged out on every restart."
+    )
 
 def require_auth(f):
     """
