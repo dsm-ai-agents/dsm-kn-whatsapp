@@ -8,9 +8,10 @@ Author: Rian Infotech
 Version: 2.1 (Refactored & Structured)
 """
 
+import hmac
 import logging
 import os
-from flask import Flask, request, jsonify
+from flask import Flask, abort, request, jsonify
 from flask_cors import CORS
 
 # Import configuration and setup
@@ -73,6 +74,25 @@ logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
+
+# Shared secret sent by WaSender with every webhook delivery. When set, requests
+# without a matching secret are rejected.
+WEBHOOK_SECRET = os.environ.get('WASENDER_WEBHOOK_SECRET')
+if not WEBHOOK_SECRET:
+    logger.warning(
+        "WASENDER_WEBHOOK_SECRET is not set - /webhook accepts unauthenticated requests."
+    )
+
+# Debug/test endpoints are disabled unless explicitly enabled.
+DEBUG_ENDPOINTS_ENABLED = os.environ.get('ENABLE_DEBUG_ENDPOINTS', 'false').lower() == 'true'
+
+
+def is_webhook_authentic() -> bool:
+    """Validate the webhook shared secret when one is configured."""
+    if not WEBHOOK_SECRET:
+        return True
+    provided = request.headers.get('X-Webhook-Signature', '')
+    return hmac.compare_digest(provided, WEBHOOK_SECRET)
 
 # Load bot persona
 PERSONA_NAME, PERSONA_DESCRIPTION = load_bot_persona()
@@ -148,6 +168,10 @@ def webhook():
     - message-receipt.update: Read/delivery receipts
     - messages.update: Message updates/edits
     """
+    if not is_webhook_authentic():
+        logger.warning("Rejected webhook request with invalid or missing signature")
+        return jsonify({'status': 'error', 'message': 'Unauthorized'}), 401
+
     try:
         # Get webhook data with better error handling
         try:
@@ -177,8 +201,7 @@ def webhook():
         logger.error(f"Error processing webhook: {e}", exc_info=True)
         return jsonify({
             'status': 'error', 
-            'message': 'Webhook processing failed',
-            'error': str(e)
+            'message': 'Webhook processing failed'
         }), 500
 
 
@@ -558,6 +581,9 @@ def test_handover():
         "message": "I want to talk to a human"
     }
     """
+    if not DEBUG_ENDPOINTS_ENABLED:
+        abort(404)
+
     try:
         data = request.json
         if not data:
@@ -597,8 +623,8 @@ def test_handover():
             })
             
     except Exception as e:
-        logger.error(f"Test handover error: {e}")
-        return jsonify({'status': 'error', 'message': str(e)}), 500
+        logger.error(f"Test handover error: {e}", exc_info=True)
+        return jsonify({'status': 'error', 'message': 'Handover test failed'}), 500
 
 
 # ============================================================================
